@@ -2,9 +2,9 @@ import os
 from heapq import heappop, heappush
 
 STRIDE = 11
-BITS = [1 << i for i in range(256)]
-DIRS = (-11, 11, -1, 1)
-KIND = bytearray(256)
+SIZE = 136
+BITS = [1 << i for i in range(SIZE)]
+KIND = bytearray(SIZE)
 KIND[71] = 1
 KIND[42] = 3
 KIND[43] = 5
@@ -13,30 +13,23 @@ KIND[80] = 4
 KIND = bytes(KIND)
 
 
-def solve_level(rows, width):
+def solve_level(rows):
     bitslist = BITS
-    dirs = DIRS
-    floorbits = 0
-    goalbits = 0
-    boxbits = 0
+    floorbits = goalbits = boxbits = 0
     player = 0
-    isfloor = bytearray(256)
-
     for rowno, rowdata in enumerate(rows):
         pos = rowno * STRIDE
         bit = 1 << pos
         for ch in rowdata:
             if ch != 35:
                 floorbits |= bit
-                isfloor[pos] = 1
                 kind = KIND[ch]
-                if kind:
-                    if kind & 1:
-                        goalbits |= bit
-                    if kind & 2:
-                        boxbits |= bit
-                    if kind & 4:
-                        player = pos
+                if kind & 1:
+                    goalbits |= bit
+                if kind & 2:
+                    boxbits |= bit
+                if kind & 4:
+                    player = pos
             pos += 1
             bit <<= 1
 
@@ -46,57 +39,84 @@ def solve_level(rows, width):
     if boxcount > goalbits.bit_count():
         return -1
 
-    goaldists = []
-    bits = goalbits
-    while bits:
-        low = bits & -bits
-        goalpos = low.bit_length() - 1
-        bits ^= low
-        gd = bytearray([120]) * 256
-        gd[goalpos] = 0
-        q = [goalpos]
-        qi = 0
-        while qi < len(q):
-            at = q[qi]
-            qi += 1
-            nextdist = gd[at] + 1
-            for d in dirs:
-                src = at - d
-                stand = src - d
-                if isfloor[src] and isfloor[stand] and gd[src] == 120:
-                    gd[src] = nextdist
-                    q.append(src)
-        goaldists.append(gd)
+    maskup = floorbits & (floorbits >> 11)
+    maskdown = floorbits & (floorbits << 11)
+    maskleft = floorbits & (floorbits >> 1)
+    maskright = floorbits & (floorbits << 1)
 
-    dist = bytearray([120]) * 256
-    candidates = [()] * 256
-    bits = floorbits
-    while bits:
-        low = bits & -bits
-        pos = low.bit_length() - 1
-        bits ^= low
-        here = []
-        nearest = 120
-        for goalno, gd in enumerate(goaldists):
-            cost = gd[pos]
-            if cost < nearest:
-                nearest = cost
-            if cost != 120:
-                here.append((cost, goalno))
-        dist[pos] = nearest
-        here.sort()
-        candidates[pos] = tuple(here[:boxcount])
+    def wavefronts(
+        startbits,
+        maskup=maskup,
+        maskdown=maskdown,
+        maskleft=maskleft,
+        maskright=maskright,
+    ):
+        frontier = seen = startbits
+        layers = [startbits]
+        while frontier:
+            expanded = (
+                ((frontier >> 11) & maskdown)
+                | ((frontier << 11) & maskup)
+                | ((frontier >> 1) & maskright)
+                | ((frontier << 1) & maskleft)
+            )
+            frontier = expanded & ~seen
+            if frontier:
+                layers.append(frontier)
+                seen |= frontier
+        return layers, seen
 
-    bits = boxbits
-    while bits:
-        low = bits & -bits
-        if dist[low.bit_length() - 1] == 120:
-            return -1
-        bits ^= low
+    if boxcount == 1:
+        dist = bytearray([120]) * SIZE
+        neargoal, livebits = wavefronts(goalbits)
+        for cost, layer in enumerate(neargoal):
+            bits = layer
+            while bits:
+                low = bits & -bits
+                dist[low.bit_length() - 1] = cost
+                bits ^= low
+        candidates = ()
+    else:
+        alllayers = []
+        livebits = 0
+        bits = goalbits
+        while bits:
+            low = bits & -bits
+            layers, seen = wavefronts(bitslist[low.bit_length() - 1])
+            alllayers.append(layers)
+            livebits |= seen
+            bits ^= low
+        candidates = [[] for _ in range(SIZE)]
+        maxdist = max(len(layers) for layers in alllayers)
+        livecount = livebits.bit_count()
+        filled = 0
+        for cost in range(maxdist):
+            for goalno, layers in enumerate(alllayers):
+                if cost >= len(layers):
+                    continue
+                bits = layers[cost]
+                while bits:
+                    low = bits & -bits
+                    pos = low.bit_length() - 1
+                    bits ^= low
+                    if livebits & low:
+                        row = candidates[pos]
+                        if len(row) < boxcount:
+                            row.append((cost, goalno))
+                            if len(row) == boxcount:
+                                filled += 1
+            if filled == livecount:
+                break
+
+    if boxbits & ~livebits:
+        return -1
 
     hcache = {}
 
     def heur_of(boxes):
+        if boxcount == 1:
+            cost = dist[(boxes & -boxes).bit_length() - 1]
+            return 999 if cost == 120 else cost
         cached = hcache.get(boxes)
         if cached is not None:
             return cached
@@ -107,9 +127,7 @@ def solve_level(rows, width):
             positions.append(candidates[low.bit_length() - 1])
             bits ^= low
         count = len(positions)
-        if count == 1:
-            bestmatch = positions[0][0][0] if positions[0] else 999
-        elif count == 2:
+        if count == 2:
             bestmatch = 999
             for cost0, goal0 in positions[0]:
                 for cost1, goal1 in positions[1]:
@@ -129,7 +147,7 @@ def solve_level(rows, width):
                             continue
                         subtotal = cost0 + cost1
                         if subtotal >= bestmatch:
-                            continue
+                            break
                         for cost2, goal2 in positions[2]:
                             if (
                                 goal2 != goal0
@@ -154,32 +172,35 @@ def solve_level(rows, width):
             if distinct:
                 bestmatch = firstcost
             else:
-                positions.sort(key=len)
-                suffix = [0] * (count + 1)
-                for i in range(count - 1, -1, -1):
-                    suffix[i] = suffix[i + 1] + (positions[i][0][0] if positions[i] else 999)
                 bestmatch = 999
-
-                def assign(i, used, total):
-                    nonlocal bestmatch
-                    if total + suffix[i] >= bestmatch:
-                        return
-                    if i == count:
-                        bestmatch = total
-                        return
-                    for cost, goalno in positions[i]:
-                        if not (used >> goalno) & 1:
-                            newtotal = total + cost
-                            if newtotal + suffix[i + 1] < bestmatch:
-                                assign(i + 1, used | (1 << goalno), newtotal)
-
-                assign(0, 0, 0)
+                rows0, rows1, rows2, rows3 = positions
+                for cost0, goal0 in rows0:
+                    if cost0 >= bestmatch:
+                        break
+                    for cost1, goal1 in rows1:
+                        sub1 = cost0 + cost1
+                        if sub1 >= bestmatch:
+                            break
+                        if goal1 == goal0:
+                            continue
+                        for cost2, goal2 in rows2:
+                            sub2 = sub1 + cost2
+                            if sub2 >= bestmatch:
+                                break
+                            if goal2 == goal0 or goal2 == goal1:
+                                continue
+                            for cost3, goal3 in rows3:
+                                sub3 = sub2 + cost3
+                                if sub3 >= bestmatch:
+                                    break
+                                if goal3 != goal0 and goal3 != goal1 and goal3 != goal2:
+                                    bestmatch = sub3
         hcache[boxes] = bestmatch
         return bestmatch
 
-    def reachable(start, boxes):
+    def reachable(start, boxes, floorbits=floorbits):
         openbits = floorbits & ~boxes
-        seen = BITS[start]
+        seen = bitslist[start]
         while True:
             newseen = seen | (
                 ((seen << 1) | (seen >> 1) | (seen << 11) | (seen >> 11))
@@ -209,20 +230,18 @@ def solve_level(rows, width):
         return regionbits, regionplayer
 
     heur = heur_of(boxbits)
-    if heur == 999:
+    if heur == 999 or heur > 40:
         return -1
 
     best = {startkey: 0}
-    lazybest = {}
     heap = [(heur << 6, startkey, reach, 0)]
-    closed = set()
     pop = heappop
     push = heappush
 
     while heap:
         priority, state, reach, depth = pop(heap)
         if not reach:
-            if lazybest.get(state) != depth:
+            if best.get(state) != depth:
                 continue
             boxes = state >> 8
             endpoint = state & 255
@@ -231,26 +250,22 @@ def solve_level(rows, width):
             olddepth = best.get(state)
             if olddepth is None or depth < olddepth:
                 best[state] = depth
-        if state in closed or best.get(state) != depth:
+        if best.get(state) != depth:
             continue
-        closed.add(state)
         boxes = state >> 8
         if boxes & ~goalbits == 0:
             return depth
+        freebits = livebits & ~boxes
         boxwalk = boxes
         while boxwalk:
             boxbit = boxwalk & -boxwalk
             box = boxbit.bit_length() - 1
             boxwalk ^= boxbit
-            for d in dirs:
+            for d in (-11, 11, -1, 1):
                 stand = box - d
                 dest = box + d
                 destbit = bitslist[dest]
-                if (
-                    reach & bitslist[stand]
-                    and not boxes & destbit
-                    and dist[dest] != 120
-                ):
+                if reach & bitslist[stand] and freebits & destbit:
                     newboxes = boxes ^ boxbit ^ destbit
                     newdepth = depth + 1
                     newreach = 0
@@ -264,19 +279,14 @@ def solve_level(rows, width):
                                 break
                     if newreach:
                         newstate = (newboxes << 8) | newplayer
-                        if newdepth >= best.get(newstate, 999):
-                            continue
                     else:
                         newstate = (newboxes << 8) | box
-                        if newdepth >= lazybest.get(newstate, 999):
-                            continue
+                    if newdepth >= best.get(newstate, 999):
+                        continue
                     newheur = heur_of(newboxes)
                     if newheur == 999 or newdepth + newheur > 40:
                         continue
-                    if newreach:
-                        best[newstate] = newdepth
-                    else:
-                        lazybest[newstate] = newdepth
+                    best[newstate] = newdepth
                     push(
                         heap,
                         (
@@ -297,11 +307,10 @@ def solve_batch(data):
     answers = []
     for _ in range(count):
         height = int(tokens[at])
-        width = int(tokens[at + 1])
         at += 2
         rows = tokens[at : at + height]
         at += height
-        answers.append(str(solve_level(rows, width)))
+        answers.append(str(solve_level(rows)))
     return ("\n".join(answers) + "\n").encode()
 
 
@@ -310,9 +319,8 @@ def main():
     case = name[:-3] if name.endswith(".in") else name
     with open("/input/" + name, "rb") as f:
         data = f.read()
-    result = solve_batch(data)
     with open("/output/" + case + ".out", "wb") as f:
-        f.write(result)
+        f.write(solve_batch(data))
 
 
 if __name__ == "__main__":
