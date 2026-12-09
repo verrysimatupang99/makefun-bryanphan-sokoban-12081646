@@ -4,7 +4,9 @@ from _heapq import heappop, heappush
 STRIDE = 11
 SIZE = 136
 BITS = [1 << i for i in range(SIZE)]
-KIND = bytearray(SIZE)
+PUSHES = [None] * SIZE
+
+KIND = bytearray(128)
 KIND[71] = 1
 KIND[42] = 3
 KIND[43] = 5
@@ -12,26 +14,20 @@ KIND[66] = 2
 KIND[80] = 4
 KIND = bytes(KIND)
 
-PUSHES = []
-for pushpos in range(SIZE):
-    pushtests = []
-    for step in (-11, 11, -1, 1):
-        standpos = pushpos - step
-        destpos = pushpos + step
-        if 0 <= standpos < SIZE and 0 <= destpos < SIZE:
-            pushtests.append((BITS[standpos], BITS[destpos], destpos))
-    PUSHES.append(tuple(pushtests))
-PUSHES = tuple(PUSHES)
-
 
 def solve_level(rows):
     bitslist = BITS
     floorbits = goalbits = boxbits = 0
     player = 0
-    for rowno, rowdata in enumerate(rows):
-        pos = rowno * STRIDE
+    height = len(rows)
+    width = len(rows[0])
+
+    for rowno in range(1, height - 1):
+        rowdata = rows[rowno]
+        pos = rowno * STRIDE + 1
         bit = 1 << pos
-        for ch in rowdata:
+        for col in range(1, width - 1):
+            ch = rowdata[col]
             if ch != 35:
                 floorbits |= bit
                 kind = KIND[ch]
@@ -43,15 +39,14 @@ def solve_level(rows):
                     player = pos
             pos += 1
             bit <<= 1
-    height = len(rows)
-    width = len(rows[0])
+
     cellrow = (1 << width) - 1
     rowmask = (1 << (width - 1)) - 1
     allbits = anchorbits = 0
     for rowno in range(height):
-        allbits |= cellrow << (rowno * 11)
+        allbits |= cellrow << (rowno * STRIDE)
         if rowno < height - 1:
-            anchorbits |= rowmask << (rowno * 11)
+            anchorbits |= rowmask << (rowno * STRIDE)
     wallbits = allbits & ~floorbits
 
     if boxbits == 0 or boxbits & ~goalbits == 0:
@@ -60,24 +55,18 @@ def solve_level(rows):
     if boxcount > goalbits.bit_count():
         return -1
 
-    maskup = floorbits & (floorbits >> 11)
-    maskdown = floorbits & (floorbits << 11)
+    maskup = floorbits & (floorbits >> STRIDE)
+    maskdown = floorbits & (floorbits << STRIDE)
     maskleft = floorbits & (floorbits >> 1)
     maskright = floorbits & (floorbits << 1)
 
-    def wavefronts(
-        startbits,
-        maskup=maskup,
-        maskdown=maskdown,
-        maskleft=maskleft,
-        maskright=maskright,
-    ):
+    def wavefronts(startbits):
         frontier = seen = startbits
         layers = [startbits]
         while frontier:
             expanded = (
-                ((frontier >> 11) & maskdown)
-                | ((frontier << 11) & maskup)
+                ((frontier >> STRIDE) & maskdown)
+                | ((frontier << STRIDE) & maskup)
                 | ((frontier >> 1) & maskright)
                 | ((frontier << 1) & maskleft)
             )
@@ -87,8 +76,8 @@ def solve_level(rows):
                 seen |= frontier
         return layers, seen
 
+    dist = bytearray([120]) * SIZE
     if boxcount == 1:
-        dist = bytearray([120]) * SIZE
         neargoal, livebits = wavefronts(goalbits)
         for cost, layer in enumerate(neargoal):
             bits = layer
@@ -107,8 +96,8 @@ def solve_level(rows):
             alllayers.append(layers)
             livebits |= seen
             bits ^= low
+
         candidates = [[] for _ in range(SIZE)]
-        dist = bytearray([120]) * SIZE
         maxdist = max(len(layers) for layers in alllayers)
         livecount = livebits.bit_count()
         filled = 0
@@ -121,14 +110,13 @@ def solve_level(rows):
                     low = bits & -bits
                     pos = low.bit_length() - 1
                     bits ^= low
-                    if livebits & low:
-                        if dist[pos] == 120:
-                            dist[pos] = cost
-                        row = candidates[pos]
-                        if len(row) < boxcount:
-                            row.append((cost, goalno))
-                            if len(row) == boxcount:
-                                filled += 1
+                    if dist[pos] == 120:
+                        dist[pos] = cost
+                    row = candidates[pos]
+                    if len(row) < boxcount:
+                        row.append((cost, goalno))
+                        if len(row) == boxcount:
+                            filled += 1
             if filled == livecount:
                 break
 
@@ -173,11 +161,7 @@ def solve_level(rows):
                         if subtotal >= bestmatch:
                             break
                         for cost2, goal2 in positions[2]:
-                            if (
-                                goal2 != goal0
-                                and goal2 != goal1
-                                and subtotal + cost2 < bestmatch
-                            ):
+                            if goal2 != goal0 and goal2 != goal1 and subtotal + cost2 < bestmatch:
                                 bestmatch = subtotal + cost2
         else:
             firstcost = 0
@@ -222,12 +206,12 @@ def solve_level(rows):
         hcache[boxes] = bestmatch
         return bestmatch
 
-    def reachable(start, boxes, floorbits=floorbits):
+    def reachable(start, boxes):
         openbits = floorbits & ~boxes
         seen = bitslist[start]
         while True:
             newseen = seen | (
-                ((seen << 1) | (seen >> 1) | (seen << 11) | (seen >> 11))
+                ((seen << 1) | (seen >> 1) | (seen << STRIDE) | (seen >> STRIDE))
                 & openbits
             )
             if newseen == seen:
@@ -237,18 +221,23 @@ def solve_level(rows):
     reach = reachable(player, boxbits)
     firstplayer = (reach & -reach).bit_length() - 1
     startkey = (boxbits << 8) | firstplayer
-    regioncache = {boxbits: [(reach, firstplayer)]}
+    regioncache = {boxbits: (reach, firstplayer)}
 
     def canon_region(boxes, startbit, start):
         regions = regioncache.get(boxes)
-        if regions is not None:
+        if type(regions) is tuple:
+            if regions[0] & startbit:
+                return regions
+        elif regions is not None:
             for regionbits, regionplayer in regions:
                 if regionbits & startbit:
                     return regionbits, regionplayer
         regionbits = reachable(start, boxes)
         regionplayer = (regionbits & -regionbits).bit_length() - 1
         if regions is None:
-            regioncache[boxes] = [(regionbits, regionplayer)]
+            regioncache[boxes] = (regionbits, regionplayer)
+        elif type(regions) is tuple:
+            regioncache[boxes] = [regions, (regionbits, regionplayer)]
         else:
             regions.append((regionbits, regionplayer))
         return regionbits, regionplayer
@@ -281,9 +270,9 @@ def solve_level(rows):
             continue
         boxes = state >> 8
         blocked = boxes | wallbits
-        full2 = blocked & (blocked >> 1) & (blocked >> 11) & (blocked >> 12) & anchorbits
+        full2 = blocked & (blocked >> 1) & (blocked >> STRIDE) & (blocked >> (STRIDE + 1)) & anchorbits
         if full2 and (
-            (full2 | (full2 << 1) | (full2 << 11) | (full2 << 12))
+            (full2 | (full2 << 1) | (full2 << STRIDE) | (full2 << (STRIDE + 1)))
             & boxes
             & ~goalbits
         ):
@@ -293,13 +282,11 @@ def solve_level(rows):
         if heur == 999 or depth + heur > 40:
             continue
         if heur != est:
-            push(
-                heap,
-                (((depth + heur) << 6) - depth, state, reach, depth),
-            )
+            push(heap, (((depth + heur) << 6) - depth, state, reach, depth))
             continue
         if boxes & ~goalbits == 0:
             return depth
+
         sumdist = 0
         boxdata = []
         distwalk = boxes
@@ -310,17 +297,30 @@ def solve_level(rows):
             sumdist += boxdist
             boxdata.append((boxbit, box, boxdist))
             distwalk ^= boxbit
+
         baseheur = heur - 1
         freebits = livebits & ~boxes
+        newdepth = depth + 1
         for boxbit, box, boxdist in boxdata:
-            for standbit, destbit, dest in pushes[box]:
+            pushtests = pushes[box]
+            if pushtests is None:
+                pushtests = (
+                    (boxbit << STRIDE, boxbit >> STRIDE, box - STRIDE),
+                    (boxbit >> STRIDE, boxbit << STRIDE, box + STRIDE),
+                    (boxbit << 1, boxbit >> 1, box - 1),
+                    (boxbit >> 1, boxbit << 1, box + 1),
+                )
+                pushes[box] = pushtests
+            for standbit, destbit, dest in pushtests:
                 if reach & standbit and freebits & destbit:
                     newboxes = boxes ^ boxbit ^ destbit
-                    newdepth = depth + 1
                     newreach = 0
                     newplayer = 0
                     regions = regionget(newboxes)
-                    if regions is not None:
+                    if type(regions) is tuple:
+                        if regions[0] & boxbit:
+                            newreach, newplayer = regions
+                    elif regions is not None:
                         for regionbits, regionplayer in regions:
                             if regionbits & boxbit:
                                 newreach = regionbits
@@ -369,10 +369,10 @@ def solve_batch(data):
 def main():
     name = os.listdir("/input")[0]
     case = name[:-3] if name.endswith(".in") else name
-    with open("/input/" + name, "rb") as f:
-        data = f.read()
-    with open("/output/" + case + ".out", "wb") as f:
-        f.write(solve_batch(data))
+    with open("/input/" + name, "rb") as source:
+        data = source.read()
+    with open("/output/" + case + ".out", "wb") as target:
+        target.write(solve_batch(data))
 
 
 if __name__ == "__main__":
