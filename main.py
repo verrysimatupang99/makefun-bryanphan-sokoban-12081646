@@ -1,5 +1,5 @@
 import os
-from heapq import heappop, heappush
+from _heapq import heappop, heappush
 
 STRIDE = 11
 SIZE = 136
@@ -11,6 +11,17 @@ KIND[43] = 5
 KIND[66] = 2
 KIND[80] = 4
 KIND = bytes(KIND)
+
+PUSHES = []
+for pushpos in range(SIZE):
+    pushtests = []
+    for step in (-11, 11, -1, 1):
+        standpos = pushpos - step
+        destpos = pushpos + step
+        if 0 <= standpos < SIZE and 0 <= destpos < SIZE:
+            pushtests.append((BITS[standpos], BITS[destpos], destpos))
+    PUSHES.append(tuple(pushtests))
+PUSHES = tuple(PUSHES)
 
 
 def solve_level(rows):
@@ -32,6 +43,16 @@ def solve_level(rows):
                     player = pos
             pos += 1
             bit <<= 1
+    height = len(rows)
+    width = len(rows[0])
+    cellrow = (1 << width) - 1
+    rowmask = (1 << (width - 1)) - 1
+    allbits = anchorbits = 0
+    for rowno in range(height):
+        allbits |= cellrow << (rowno * 11)
+        if rowno < height - 1:
+            anchorbits |= rowmask << (rowno * 11)
+    wallbits = allbits & ~floorbits
 
     if boxbits == 0 or boxbits & ~goalbits == 0:
         return 0
@@ -87,6 +108,7 @@ def solve_level(rows):
             livebits |= seen
             bits ^= low
         candidates = [[] for _ in range(SIZE)]
+        dist = bytearray([120]) * SIZE
         maxdist = max(len(layers) for layers in alllayers)
         livecount = livebits.bit_count()
         filled = 0
@@ -100,6 +122,8 @@ def solve_level(rows):
                     pos = low.bit_length() - 1
                     bits ^= low
                     if livebits & low:
+                        if dist[pos] == 120:
+                            dist[pos] = cost
                         row = candidates[pos]
                         if len(row) < boxcount:
                             row.append((cost, goalno))
@@ -237,40 +261,65 @@ def solve_level(rows):
     heap = [(heur << 6, startkey, reach, 0)]
     pop = heappop
     push = heappush
+    bestget = best.get
+    regionget = regioncache.get
+    pushes = PUSHES
 
     while heap:
         priority, state, reach, depth = pop(heap)
+        if bestget(state) != depth:
+            continue
         if not reach:
-            if best.get(state) != depth:
-                continue
             boxes = state >> 8
             endpoint = state & 255
             reach, canonplayer = canon_region(boxes, bitslist[endpoint], endpoint)
             state = (boxes << 8) | canonplayer
-            olddepth = best.get(state)
+            olddepth = bestget(state)
             if olddepth is None or depth < olddepth:
                 best[state] = depth
-        if best.get(state) != depth:
+        if bestget(state) != depth:
             continue
         boxes = state >> 8
+        blocked = boxes | wallbits
+        full2 = blocked & (blocked >> 1) & (blocked >> 11) & (blocked >> 12) & anchorbits
+        if full2 and (
+            (full2 | (full2 << 1) | (full2 << 11) | (full2 << 12))
+            & boxes
+            & ~goalbits
+        ):
+            continue
+        est = (priority - 63 * depth) >> 6
+        heur = heur_of(boxes)
+        if heur == 999 or depth + heur > 40:
+            continue
+        if heur != est:
+            push(
+                heap,
+                (((depth + heur) << 6) - depth, state, reach, depth),
+            )
+            continue
         if boxes & ~goalbits == 0:
             return depth
-        freebits = livebits & ~boxes
-        boxwalk = boxes
-        while boxwalk:
-            boxbit = boxwalk & -boxwalk
+        sumdist = 0
+        boxdata = []
+        distwalk = boxes
+        while distwalk:
+            boxbit = distwalk & -distwalk
             box = boxbit.bit_length() - 1
-            boxwalk ^= boxbit
-            for d in (-11, 11, -1, 1):
-                stand = box - d
-                dest = box + d
-                destbit = bitslist[dest]
-                if reach & bitslist[stand] and freebits & destbit:
+            boxdist = dist[box]
+            sumdist += boxdist
+            boxdata.append((boxbit, box, boxdist))
+            distwalk ^= boxbit
+        baseheur = heur - 1
+        freebits = livebits & ~boxes
+        for boxbit, box, boxdist in boxdata:
+            for standbit, destbit, dest in pushes[box]:
+                if reach & standbit and freebits & destbit:
                     newboxes = boxes ^ boxbit ^ destbit
                     newdepth = depth + 1
                     newreach = 0
                     newplayer = 0
-                    regions = regioncache.get(newboxes)
+                    regions = regionget(newboxes)
                     if regions is not None:
                         for regionbits, regionplayer in regions:
                             if regionbits & boxbit:
@@ -281,16 +330,19 @@ def solve_level(rows):
                         newstate = (newboxes << 8) | newplayer
                     else:
                         newstate = (newboxes << 8) | box
-                    if newdepth >= best.get(newstate, 999):
+                    if newdepth >= bestget(newstate, 999):
                         continue
-                    newheur = heur_of(newboxes)
-                    if newheur == 999 or newdepth + newheur > 40:
+                    lowheur = baseheur
+                    childsum = sumdist + dist[dest] - boxdist
+                    if childsum > lowheur:
+                        lowheur = childsum
+                    if newdepth + lowheur > 40:
                         continue
                     best[newstate] = newdepth
                     push(
                         heap,
                         (
-                            ((newdepth + newheur) << 6) - newdepth,
+                            ((newdepth + lowheur) << 6) - newdepth,
                             newstate,
                             newreach,
                             newdepth,

@@ -1,4 +1,4 @@
-Exact push-optimal Sokoban solver using canonical bitboard A* search with reverse dead-square pruning and minimum box-to-goal matching.
+Exact push-optimal Sokoban solver using canonical bitboard A* with lazily exact box-goal matching, reverse dead-square analysis, and safe 2×2 deadlock pruning.
 
 [![make.fun · u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419](https://make.fun/badge/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419.svg)](https://make.fun/bounty/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419)
 [![rank](https://make.fun/badge/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419/verrysimatupang99/makefun-bryanphan-sokoban-12081646/rank.svg)](https://make.fun/bounty/u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419/leaderboard?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=u-bryanphan-sokoban-blitz-fewest-push-solver-in-least-10104419)
